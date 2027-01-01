@@ -30,12 +30,16 @@ cp .env.example .env
 
 Edit `.env`: `HUB_DOMAIN` is the name your musicians will paste into the app,
 `HUB_ACME_EMAIL` is where certificate-expiry warnings go. Set `HUB_VERSION`
-to a release rather than leaving it at `latest`, so that a `pull` cannot
-change the version under you unattended. Then:
+to a release, without the `hub-v` of its git tag (`0.1.0`), rather than
+leaving it at `latest`, so that a `pull` cannot change the version under you
+unattended. Then:
 
 ```bash
 docker compose up -d
 ```
+
+If the pull answers `denied`, that version was never published or its package
+is still private: see [Publishing a release](#publishing-a-release).
 
 Two containers come up. The hub migrates its database before it listens, so
 the first health check can arrive before it is answering — Caddy waits for
@@ -54,37 +58,66 @@ failed — almost always DNS that has not propagated yet.
 
 ## Making the first account
 
-The hub has no web UI yet, so the account and the first score are made over
-the API. The session lives in a cookie, which `-c`/`-b` keep in a jar:
+Open `https://<your domain>` and sign up. That also makes your band, named
+after the part of your email before the `@`. Rename it from the band menu in
+the header before you invite anyone.
 
-```bash
-curl -sc /tmp/hub.jar -X POST https://<your domain>/auth/signup \
-  -H 'content-type: application/json' \
-  -d '{"email":"you@example.com","password":"a-long-enough-password"}'
+**Signup is open.** Anyone who finds the address can make an account and a
+band of their own. They cannot see yours, but they can use your disk.
 
-curl -sb /tmp/hub.jar -X POST https://<your domain>/scores \
-  -H 'content-type: application/json' \
-  -d '{"name":"My song"}'
+Then, still in the browser:
+
+1. **New song** adds one. Give it a Guitar Pro file there and it has its score
+   and first version already.
+2. **Clone**, in the song list, opens the companion (see the next section),
+   which asks where to save that score.
+3. To sync a file the companion already tracks, make the song *without* a
+   file, then **Add a score**, again without one. Paste the three values the
+   hub shows next into the companion's **Set up sync** dialog.
+
+The hub shows those values after every new score, and only once: the database
+keeps just a hash of the token. Losing them loses nothing, because **Clone**
+gives each computer its own.
+
+## Connecting the companion
+
+Each musician installs the newest `companion-v*` release, as
+[companion-release.md](companion-release.md) describes. It has to be newer
+than 0.1.0, which predates the rename to Orphée and ignores the `orphee://`
+links this hub sends.
+
+On first launch it asks for the hub's address: `https://<your domain>`. **Sign
+in with the browser** opens the hub, and **Connect** there finishes it. Until
+someone signs in, their saves are not recorded.
+
+Signed-in computers are listed under your songs on the hub, where
+**Disconnect** signs one out.
+
+## Inviting the band
+
+**Invite** in the header makes a link. Each link works once and for seven
+days, so make one per person. Whoever accepts can open and save to every score
+in the band.
+
+Signup is limited to five an hour per address. Five people signing up on the
+same wifi at rehearsal is the limit, and the sixth waits.
+
+## Turning on landing
+
+A new hub does not merge branches into a song. Landing one is a dry run: the
+hub works out the merge, says whether it would be clean, and writes nothing.
+[ADR 0008](adr/0008-the-hub-parses-scores-and-merges-them.md)
+asks for that until the merges have been checked against your own scores.
+
+When you trust them, add this to the hub's `environment` in
+`docker-compose.yml`. In `.env` it would do nothing, because compose passes
+the hub only what that block lists.
+
+```yaml
+      MERGE_WRITES: 'true'
 ```
 
-The second call answers with the three values the companion's **Set up sync**
-dialog asks for, and it is the only time the token exists anywhere you can
-read it:
-
-```json
-{ "url": "https://<your domain>/git/<account>/<score>.git",
-  "username": "<account>",
-  "token": "<48 chars>",
-  "tokenName": "companion" }
-```
-
-Nothing stores that token — the database keeps only its hash. Lose it and the
-answer is a new score, not a recovery. One token reaches exactly one
-repository, so handing it to a bandmate gives them that song and nothing
-else.
-
-Signup is rate-limited to five an hour per caller, which is worth knowing
-before you invite four people at once.
+Then `docker compose up -d hub`.
 
 ## Upgrading
 
@@ -102,7 +135,8 @@ drops a column is not reversible by downgrading the image.
 
 Everything the hub owns is the `hub-data` volume:
 
-- `/data/hub.sqlite` — accounts, sessions, score names, token hashes.
+- `/data/hub.sqlite` — accounts, sessions, bands, songs, their activity,
+  token hashes.
 - `/data/git-repos` — the scores themselves, one bare repository each.
 
 **Back the two up together.** They are not independent: a score row whose
@@ -153,13 +187,22 @@ values that came back with the backup. A version pushed after the backup was
 taken is still in the companion's own repository on their Mac and is pushed
 again on the next attempt.
 
-## Where the image comes from
+## Publishing a release
 
 Pushing a `hub-v1.2.3` tag builds and publishes
 `ghcr.io/benjaminlesieux/orphee/hub` for `linux/amd64` and `linux/arm64`, tagged
 `1.2.3`, `1.2`, `1` and `latest`. The git tag carries the `hub-v` prefix
 because the companion app ships out of the same repository and will want its
-own version sequence; the image tag does not.
+own version sequence; the image tag does not. From an up-to-date `main`:
+
+```bash
+git tag hub-v0.1.0 && git push origin hub-v0.1.0
+```
+
+**The first release needs one more step.** GitHub creates the package private,
+even for a public repository, and a server that is not logged in cannot pull
+it. Once the workflow has finished, open the package's settings on GitHub and
+change its visibility to public. Later releases keep that setting.
 
 A fork can publish its own by running the same workflow — it derives the
 image name from the repository rather than hardcoding one — and then pointing
@@ -179,6 +222,6 @@ Dockerfile compiles nothing.
 - **There is no password reset and no email of any kind.** The hub sends
   nothing, so a forgotten password is a database edit.
 - **There are no quotas.** Score creation is rate-limited to thirty an hour
-  per account, which stops a loop but not a determined person filling your
+  per address, which stops a loop but not a determined person filling your
   disk. Run this for people you know.
 - **Backups are yours to schedule.** Nothing here runs on a timer.
